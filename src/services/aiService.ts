@@ -29,6 +29,24 @@ export interface AIProvinceSearchResult {
   sources: Array<{ title: string; url: string }>;
 }
 
+export interface AIDailyDeal {
+  store: string;
+  productTitle: string;
+  brand: string;
+  previousPrice: number;
+  currentPrice: number;
+  discountPercentage: number;
+  imageUrl?: string;
+  url: string;
+}
+
+export interface AIDailyDealsResult {
+  province: string;
+  city: string | null;
+  summary: string;
+  deals: AIDailyDeal[];
+}
+
 export interface AIResponse<T> {
   status: 'ok' | 'unconfigured' | 'error';
   message?: string;
@@ -79,6 +97,9 @@ async function callAIBackend<T>(
 export const aiService = {
   searchProvincePrices: (input: { query: string; province: string; city?: string }) =>
     callAIBackend<AIProvinceSearchResult>('search-province-prices', input),
+
+  fetchDailyDeals: (input: { province?: string; city?: string }) =>
+    callAIBackend<AIDailyDealsResult>('daily-deals', input),
 
   recognizeProductFromPhoto: (imageBase64: string) =>
     callAIBackend<{ name?: string; brand?: string; barcode?: string }>('recognize-product', {

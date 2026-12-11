@@ -1,17 +1,30 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, SlidersHorizontal, ScanBarcode, X, PlusCircle } from 'lucide-react';
+import {
+  Search,
+  SlidersHorizontal,
+  ScanBarcode,
+  X,
+  PlusCircle,
+  MapPin,
+  Navigation,
+  Sparkles,
+  Store as StoreIcon,
+  ExternalLink,
+  AlertCircle,
+} from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { createShoppingList, saveShoppingListItems } from '../services/dataService';
-import { formatPresentation } from '../utils/formatters';
+import { aiService, type AIProvinceSearchResult } from '../services/aiService';
+import { ARGENTINE_PROVINCES, reverseGeocodeArgentina } from '../utils/location';
+import { formatARS, formatPresentation } from '../utils/formatters';
 import { ProductCard } from '../components/products/ProductCard';
 import { Button, Card, EmptyState } from '../components/ui/Primitives';
 import { BarcodeScannerModal } from '../components/scanner/BarcodeScannerModal';
 import { NewProductModal } from '../components/products/NewProductModal';
-import { ProvinceAIPriceSearch } from '../components/ai/ProvinceAIPriceSearch';
 
 type SortOption = 'relevance' | 'price_asc' | 'price_desc' | 'unit_price' | 'recent';
 
@@ -22,7 +35,8 @@ export function SearchPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
 
-  const [query, setQuery] = useState(searchParams.get('q') ?? '');
+  const initialQuery = searchParams.get('q') ?? '';
+  const [query, setQuery] = useState(initialQuery);
   const [selectedCategory, setSelectedCategory] = useState(searchParams.get('categoria') ?? '');
   const [selectedBrand, setSelectedBrand] = useState('');
   const [selectedStore, setSelectedStore] = useState('');
@@ -34,6 +48,14 @@ export function SearchPage() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [newProductOpen, setNewProductOpen] = useState(false);
+
+  // Ubicación y búsqueda unificada con IA
+  const [province, setProvince] = useState('Mendoza');
+  const [city, setCity] = useState('');
+  const [locating, setLocating] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResult, setAiResult] = useState<AIProvinceSearchResult | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const activeList = shoppingLists[0];
   const activeListProductIds = useMemo(
@@ -117,6 +139,73 @@ export function SearchPage() {
     sortBy,
   ]);
 
+  const runAISearch = async (searchTerm: string, targetProvince = province, targetCity = city) => {
+    const clean = searchTerm.trim();
+    if (clean.length < 2) {
+      setAiResult(null);
+      setAiError(null);
+      return;
+    }
+
+    setAiLoading(true);
+    setAiError(null);
+    const res = await aiService.searchProvincePrices({
+      query: clean,
+      province: targetProvince,
+      city: targetCity || undefined,
+    });
+    setAiLoading(false);
+
+    if (res.status === 'ok' && res.data) {
+      setAiResult(res.data);
+    } else {
+      setAiResult(null);
+      setAiError(res.message ?? null);
+    }
+  };
+
+  useEffect(() => {
+    if (initialQuery.trim().length >= 2) {
+      runAISearch(initialQuery);
+    }
+  }, [initialQuery]);
+
+  const handleDetectLocation = () => {
+    if (!navigator.geolocation) {
+      showToast('Tu navegador no soporta geolocalización.', 'error');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const detected = await reverseGeocodeArgentina(
+            pos.coords.latitude,
+            pos.coords.longitude
+          );
+          setProvince(detected.province);
+          setCity(detected.city ?? '');
+          showToast(
+            `Ubicación: ${detected.city ? `${detected.city}, ` : ''}${detected.province}`,
+            'success'
+          );
+          if (query.trim().length >= 2) {
+            runAISearch(query, detected.province, detected.city ?? '');
+          }
+        } catch {
+          showToast('No pudimos detectar tu provincia.', 'error');
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setLocating(false);
+        showToast('Permiso de ubicación denegado.', 'info');
+      },
+      { timeout: 8000 }
+    );
+  };
+
   const clearFilters = () => {
     setSelectedCategory('');
     setSelectedBrand('');
@@ -173,27 +262,73 @@ export function SearchPage() {
         </div>
       </div>
 
-      {/* Barra de búsqueda */}
-      <div className="flex gap-2">
+      {/* Buscador único unificado (Catálogo + IA + Supermercados en tu provincia) */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          runAISearch(query);
+        }}
+        className="flex flex-col sm:flex-row gap-2"
+      >
         <div className="relative flex-1">
           <Search className="w-5 h-5 text-[#748078] absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Nombre, marca, categoría, presentación o código..."
+            placeholder="Buscá producto, marca o código (ej: leche, coca cola, yerba)..."
             className="w-full pl-11 pr-4 py-3 rounded-2xl bg-white border border-[#D4DDD8] text-sm focus:outline-none focus:border-[#16A36A]"
           />
         </div>
-        <Button
+        <div className="flex gap-2">
+          <Button type="submit" disabled={aiLoading} className="flex-1 sm:flex-initial">
+            <Sparkles className="w-4 h-4" />
+            {aiLoading ? 'Buscando...' : 'Buscar'}
+          </Button>
+          <Button
+            type="button"
+            variant={filtersOpen ? 'primary' : 'outline'}
+            onClick={() => setFiltersOpen((v) => !v)}
+            className="shrink-0"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            Filtros
+          </Button>
+        </div>
+      </form>
+
+      {/* Selector compacto de provincia y ubicación */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative">
+          <MapPin className="w-3.5 h-3.5 text-[#16A36A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <select
+            value={province}
+            onChange={(e) => {
+              const nextProv = e.target.value;
+              setProvince(nextProv);
+              setCity('');
+              if (query.trim().length >= 2) runAISearch(query, nextProv, '');
+            }}
+            aria-label="Provincia"
+            className="pl-8 pr-3 py-1.5 rounded-xl bg-white border border-[#E5EBE7] text-xs font-semibold text-[#202824]"
+          >
+            {ARGENTINE_PROVINCES.map((prov) => (
+              <option key={prov} value={prov}>
+                {prov}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
           type="button"
-          variant={filtersOpen ? 'primary' : 'outline'}
-          onClick={() => setFiltersOpen((v) => !v)}
-          className="shrink-0"
+          onClick={handleDetectLocation}
+          disabled={locating}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#E8F5EE] text-[#117A50] text-xs font-semibold hover:bg-[#D5EDE0] cursor-pointer"
         >
-          <SlidersHorizontal className="w-4 h-4" />
-          Filtros
-        </Button>
+          <Navigation className="w-3.5 h-3.5" />
+          {locating ? 'Detectando...' : city ? `${city}, ${province}` : 'Usar mi ubicación'}
+        </button>
       </div>
 
       {/* Ordenamiento rápido */}
@@ -345,36 +480,113 @@ export function SearchPage() {
         </Card>
       )}
 
-      {/* Resultados */}
-      <p className="text-xs text-[#748078]">
-        {filtered.length} {filtered.length === 1 ? 'producto encontrado' : 'productos encontrados'}
-      </p>
+      {/* Resultados en tiempo real con IA + Supermercados */}
+      {aiLoading && (
+        <Card className="p-4 text-xs text-[#748078] flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[#16A36A] animate-pulse" />
+          Consultando precios en supermercados de {province} con IA...
+        </Card>
+      )}
 
-      {filtered.length === 0 ? (
-        <EmptyState
-          icon={<Search className="w-6 h-6" />}
-          title="No encontramos productos"
-          description="Probá ajustando los filtros o escaneá el código de barras para registrarlo."
-          action={
-            <Button variant="outline" onClick={clearFilters}>
-              Limpiar filtros
-            </Button>
-          }
-        />
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {filtered.map((p) => (
-            <ProductCard
-              key={p.id}
-              product={p}
-              onAddToList={handleAddToList}
-              inList={activeListProductIds.has(p.id)}
-            />
-          ))}
+      {aiError && (
+        <div className="rounded-xl p-3 text-xs bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{aiError}</span>
         </div>
       )}
 
-      <ProvinceAIPriceSearch initialQuery={query} />
+      {aiResult && (
+        <Card className="p-4 space-y-3 border-[#16A36A]/30 bg-[#F4FBF7]/60">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#117A50]">
+              <Sparkles className="w-4 h-4" />
+              Precios encontrados en tiempo real ({aiResult.city ? `${aiResult.city}, ` : ''}
+              {aiResult.province})
+            </span>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
+              Referencia web IA
+            </span>
+          </div>
+
+          <p className="text-xs text-[#202824]">{aiResult.summary}</p>
+
+          {aiResult.findings.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {aiResult.findings.map((item, idx) => (
+                <div
+                  key={`${item.store}-${idx}`}
+                  className="bg-white rounded-xl border border-[#E5EBE7] p-3 flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#117A50] flex items-center gap-1">
+                      <StoreIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.store}</span>
+                    </p>
+                    <p className="text-xs font-semibold text-[#202824] mt-0.5 line-clamp-2">
+                      {item.productTitle}
+                    </p>
+                    {item.notes && (
+                      <p className="text-[11px] text-[#748078] mt-0.5">{item.notes}</p>
+                    )}
+                  </div>
+                  {typeof item.priceArs === 'number' && item.priceArs > 0 && (
+                    <span className="text-sm font-bold text-[#202824] shrink-0">
+                      {formatARS(item.priceArs)}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {aiResult.sources.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {aiResult.sources.slice(0, 5).map((src, i) => (
+                <a
+                  key={`${src.url}-${i}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-[#117A50] bg-white border border-[#D4DDD8] px-2.5 py-1 rounded-lg hover:border-[#16A36A]"
+                >
+                  <span className="truncate max-w-[180px]">{src.title}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Resultados del catálogo comunitario */}
+      {filtered.length > 0 && (
+        <>
+          <p className="text-xs text-[#748078]">
+            {filtered.length}{' '}
+            {filtered.length === 1
+              ? 'producto en el catálogo comunitario'
+              : 'productos en el catálogo comunitario'}
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {filtered.map((p) => (
+              <ProductCard
+                key={p.id}
+                product={p}
+                onAddToList={handleAddToList}
+                inList={activeListProductIds.has(p.id)}
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {filtered.length === 0 && !aiResult && !aiLoading && (
+        <EmptyState
+          icon={<Search className="w-6 h-6" />}
+          title="Escribí un producto y presioná Buscar"
+          description="Buscamos en tu catálogo comunitario y consultamos precios reales en supermercados de tu provincia."
+        />
+      )}
 
       <BarcodeScannerModal open={scannerOpen} onClose={() => setScannerOpen(false)} />
       <NewProductModal open={newProductOpen} onClose={() => setNewProductOpen(false)} />
