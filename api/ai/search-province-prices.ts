@@ -87,54 +87,150 @@ function parseJsonFromText(rawText: string): {
   }
 }
 
-async function queryGroq(apiKey: string, prompt: string) {
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+async function fetchWebSnippets(searchQuery: string): Promise<Array<{ title: string; url: string; snippet: string }>> {
+  try {
+    const res = await fetch(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(searchQuery)}`,
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept-Language': 'es-AR,es;q=0.9',
+        },
+      }
+    );
+    if (!res.ok) return [];
+    const html = await res.text();
+
+    const results: Array<{ title: string; url: string; snippet: string }> = [];
+    const linkRegex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snippetRegex = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+
+    const links = Array.from(html.matchAll(linkRegex));
+    const snippets = Array.from(html.matchAll(snippetRegex));
+
+    for (let i = 0; i < Math.min(links.length, 8); i++) {
+      let url = links[i][1] || '';
+      const uddgMatch = url.match(/uddg=([^&]+)/);
+      if (uddgMatch) {
+        url = decodeURIComponent(uddgMatch[1]);
+      }
+      const title = links[i][2].replace(/<[^>]+>/g, '').trim();
+      const snippet = (snippets[i]?.[1] ?? '').replace(/<[^>]+>/g, '').trim();
+      if (url && title) {
+        results.push({ title, url, snippet });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locationLabel: string) {
+  const compoundModels = Array.from(
+    new Set([process.env.GROQ_MODEL || 'compound-beta-mini', 'compound-beta'])
+  );
+
+  for (const model of compoundModels) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.2,
+      }),
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        choices?: Array<{
+          message?: {
+            content?: string;
+            executed_tools?: Array<{
+              search_results?: {
+                results?: Array<{ title?: string; url?: string }>;
+              };
+            }>;
+          };
+        }>;
+      };
+
+      const msg = data.choices?.[0]?.message;
+      const parsed = parseJsonFromText(msg?.content ?? '');
+
+      const toolSources: SourceLink[] = [];
+      for (const tool of msg?.executed_tools ?? []) {
+        for (const item of tool.search_results?.results ?? []) {
+          if (item.url) {
+            toolSources.push({ title: item.title || 'Fuente web', url: item.url });
+          }
+        }
+      }
+
+      return {
+        ...parsed,
+        sources: toolSources.length > 0 ? toolSources : parsed.sources,
+      };
+    }
+
+    const errText = await res.text();
+    if (res.status !== 404) {
+      throw new Error(`Groq (${res.status}): ${errText.slice(0, 180)}`);
+    }
+  }
+
+  // Fallback universal: búsqueda web real + llama-3.3-70b-versatile (siempre disponible en Groq)
+  const webResults = await fetchWebSnippets(
+    `precio "${rawQuery}" supermercado ${locationLabel}`
+  );
+
+  const contextBlock =
+    webResults.length > 0
+      ? webResults
+          .map((r, i) => `[${i + 1}] ${r.title} (${r.url})\n${r.snippet}`)
+          .join('\n\n')
+      : 'No se obtuvieron resultados web directos.';
+
+  const groundedPrompt = `${prompt}
+
+Resultados reales obtenidos de la web:
+${contextBlock}
+
+Recordá: devolvé únicamente precios que aparezcan explícitamente en estos resultados reales. Si no hay precios explícitos, devolvé "findings": [] y explicalo en "summary".`;
+
+  const fallbackRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: process.env.GROQ_MODEL || 'groq/compound-mini',
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.2,
+      model: 'llama-3.3-70b-versatile',
+      messages: [{ role: 'user', content: groundedPrompt }],
+      temperature: 0.1,
     }),
   });
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Groq (${res.status}): ${errText.slice(0, 180)}`);
+  if (!fallbackRes.ok) {
+    const errText = await fallbackRes.text();
+    throw new Error(`Groq (${fallbackRes.status}): ${errText.slice(0, 180)}`);
   }
 
-  const data = (await res.json()) as {
-    choices?: Array<{
-      message?: {
-        content?: string;
-        executed_tools?: Array<{
-          search_results?: {
-            results?: Array<{ title?: string; url?: string }>;
-          };
-        }>;
-      };
-    }>;
+  const fallbackData = (await fallbackRes.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
   };
 
-  const msg = data.choices?.[0]?.message;
-  const parsed = parseJsonFromText(msg?.content ?? '');
-
-  // Extraer fuentes reales devueltas por la herramienta web de Groq Compound
-  const toolSources: SourceLink[] = [];
-  for (const tool of msg?.executed_tools ?? []) {
-    for (const item of tool.search_results?.results ?? []) {
-      if (item.url) {
-        toolSources.push({ title: item.title || 'Fuente web', url: item.url });
-      }
-    }
-  }
+  const parsed = parseJsonFromText(fallbackData.choices?.[0]?.message?.content ?? '');
+  const sources = webResults.map((r) => ({ title: r.title, url: r.url }));
 
   return {
     ...parsed,
-    sources: toolSources.length > 0 ? toolSources : parsed.sources,
+    sources: sources.length > 0 ? sources : parsed.sources,
   };
 }
 
@@ -291,7 +387,7 @@ export default async function handler(
 
   try {
     const result = groqKey
-      ? await queryGroq(groqKey, prompt)
+      ? await queryGroq(groqKey, prompt, query, locationLabel)
       : openRouterKey
         ? await queryOpenRouter(openRouterKey, prompt)
         : openAiKey
