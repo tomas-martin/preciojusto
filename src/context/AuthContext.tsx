@@ -12,15 +12,37 @@ interface AuthContextValue {
     password: string;
     full_name: string;
     location: string;
-  }) => Promise<void>;
+  }) => Promise<{ needsEmailConfirmation: boolean }>;
   sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
-  updateProfile: (updates: Partial<Pick<Profile, 'full_name' | 'location' | 'avatar_url'>>) => Promise<void>;
+  updateProfile: (
+    updates: Partial<Pick<Profile, 'full_name' | 'location' | 'avatar_url'>>
+  ) => Promise<void>;
   enterDemoSession: (asAdmin?: boolean) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 const DEMO_USER_KEY = 'pj_demo_auth_user_v1';
+
+function translateAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return 'Correo o contraseña incorrectos.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Confirmá tu correo electrónico desde el enlace que te enviamos antes de ingresar.';
+  }
+  if (lower.includes('user already registered')) {
+    return 'Ya existe una cuenta registrada con ese correo.';
+  }
+  if (lower.includes('password should be at least')) {
+    return 'La contraseña debe tener al menos 6 caracteres.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Demasiados intentos seguidos. Esperá un momento y volvé a probar.';
+  }
+  return message;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Profile | null>(null);
@@ -40,21 +62,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let active = true;
 
-    const loadProfile = async (userId: string, email: string) => {
-      const { data } = await supabase!.from('profiles').select('*').eq('id', userId).single();
+    const loadProfile = async (
+      userId: string,
+      email: string,
+      meta?: Record<string, unknown>
+    ) => {
+      const { data } = await supabase!
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
       if (!active) return;
+
       if (data) {
         setUser(data as Profile);
       } else {
-        setUser({
-          id: userId,
-          full_name: email.split('@')[0],
-          email,
-          location: 'Argentina',
-          reputation: 0,
-          role: 'user',
-          created_at: new Date().toISOString(),
-        });
+        const fallbackName =
+          (typeof meta?.full_name === 'string' && meta.full_name) || email.split('@')[0];
+        const fallbackLocation =
+          (typeof meta?.location === 'string' && meta.location) || 'Argentina';
+
+        // Intentar crear la fila si aún no existe en profiles
+        const { data: created } = await supabase!
+          .from('profiles')
+          .upsert({
+            id: userId,
+            full_name: fallbackName,
+            email,
+            location: fallbackLocation,
+          })
+          .select()
+          .maybeSingle();
+
+        if (!active) return;
+
+        setUser(
+          (created as Profile | null) ?? {
+            id: userId,
+            full_name: fallbackName,
+            email,
+            location: fallbackLocation,
+            reputation: 0,
+            role: 'user',
+            created_at: new Date().toISOString(),
+          }
+        );
       }
       setLoading(false);
     };
@@ -62,7 +115,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!active) return;
       if (session?.user) {
-        loadProfile(session.user.id, session.user.email ?? '');
+        loadProfile(
+          session.user.id,
+          session.user.email ?? '',
+          session.user.user_metadata as Record<string, unknown>
+        );
       } else {
         setUser(null);
         setLoading(false);
@@ -73,7 +130,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.user) {
-        loadProfile(session.user.id, session.user.email ?? '');
+        loadProfile(
+          session.user.id,
+          session.user.email ?? '',
+          session.user.user_metadata as Record<string, unknown>
+        );
       } else {
         setUser(null);
         setLoading(false);
@@ -103,7 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(translateAuthError(error.message));
   };
 
   const signUp = async (input: {
@@ -124,17 +185,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       localStorage.setItem(DEMO_USER_KEY, JSON.stringify(demoUser));
       setUser(demoUser);
-      return;
+      return { needsEmailConfirmation: false };
     }
 
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email: input.email,
       password: input.password,
       options: {
         data: { full_name: input.full_name, location: input.location },
       },
     });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(translateAuthError(error.message));
+
+    return { needsEmailConfirmation: !data.session };
   };
 
   const sendPasswordReset = async (email: string) => {
@@ -144,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/perfil`,
     });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(translateAuthError(error.message));
   };
 
   const signOut = async () => {
@@ -169,11 +232,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     const { data, error } = await supabase
       .from('profiles')
-      .update(updates)
-      .eq('id', user.id)
+      .upsert({
+        id: user.id,
+        email: user.email,
+        full_name: updates.full_name ?? user.full_name,
+        location: updates.location ?? user.location,
+        avatar_url: updates.avatar_url !== undefined ? updates.avatar_url : user.avatar_url,
+      })
       .select()
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(translateAuthError(error.message));
     setUser(data as Profile);
   };
 

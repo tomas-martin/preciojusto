@@ -105,8 +105,16 @@ export function ProfilePage() {
             showToast(parsed.error.issues[0]?.message ?? 'Datos inválidos', 'error');
             return;
           }
-          await signUp(parsed.data);
-          showToast('Cuenta creada correctamente', 'success');
+          const res = await signUp(parsed.data);
+          if (res.needsEmailConfirmation) {
+            showToast(
+              '¡Cuenta creada! Revisá tu correo para confirmar tu cuenta antes de iniciar sesión.',
+              'info'
+            );
+            setAuthMode('login');
+          } else {
+            showToast('¡Cuenta creada e iniciada correctamente!', 'success');
+          }
         } else {
           await sendPasswordReset(email);
           showToast('Te enviamos un correo para recuperar tu contraseña', 'success');
@@ -441,6 +449,36 @@ export function ProfilePage() {
           )}
         </Card>
       </div>
+
+      {/* Listas guardadas */}
+      <Card className="p-4 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-[#202824] flex items-center gap-2">
+            <ShoppingCart className="w-4 h-4 text-[#16A36A]" />
+            Listas guardadas ({shoppingLists.length})
+          </h2>
+          <Link to="/mi-lista" className="text-xs font-semibold text-[#117A50]">
+            Administrar
+          </Link>
+        </div>
+        {shoppingLists.length === 0 ? (
+          <p className="text-xs text-[#748078]">
+            Todavía no creaste listas de compras. Podés armar una en Mi lista.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {shoppingLists.map((list) => (
+              <Link
+                key={list.id}
+                to="/mi-lista"
+                className="text-xs font-medium px-3 py-1.5 rounded-xl bg-[#F7F9F8] border border-[#E5EBE7] hover:border-[#16A36A] text-[#202824]"
+              >
+                {list.name} ({list.items.length})
+              </Link>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Historial de aportes */}
       <Card className="p-4 space-y-2.5">

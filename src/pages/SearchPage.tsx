@@ -16,10 +16,11 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
+import { useUserLocation } from '../context/LocationContext';
 import { useToast } from '../context/ToastContext';
 import { createShoppingList, saveShoppingListItems } from '../services/dataService';
 import { aiService, type AIProvinceSearchResult } from '../services/aiService';
-import { ARGENTINE_PROVINCES, reverseGeocodeArgentina } from '../utils/location';
+import { ARGENTINE_PROVINCES } from '../utils/location';
 import { formatARS, formatPresentation } from '../utils/formatters';
 import { ProductCard } from '../components/products/ProductCard';
 import { Button, Card, EmptyState } from '../components/ui/Primitives';
@@ -49,10 +50,8 @@ export function SearchPage() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [newProductOpen, setNewProductOpen] = useState(false);
 
-  // Ubicación y búsqueda unificada con IA
-  const [province, setProvince] = useState('Mendoza');
-  const [city, setCity] = useState('');
-  const [locating, setLocating] = useState(false);
+  // Ubicación compartida y búsqueda unificada con IA
+  const { province, city, locating, setLocation, detectLocation } = useUserLocation();
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AIProvinceSearchResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -170,41 +169,44 @@ export function SearchPage() {
     }
   }, [initialQuery]);
 
-  const handleDetectLocation = () => {
-    if (!navigator.geolocation) {
-      showToast('Tu navegador no soporta geolocalización.', 'error');
-      return;
+  const handleDetectLocation = async () => {
+    try {
+      const detected = await detectLocation();
+      showToast(
+        `Ubicación: ${detected.city ? `${detected.city}, ` : ''}${detected.province}`,
+        'success'
+      );
+      if (query.trim().length >= 2) {
+        runAISearch(query, detected.province, detected.city);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No pudimos detectar tu ubicación.', 'info');
     }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const detected = await reverseGeocodeArgentina(
-            pos.coords.latitude,
-            pos.coords.longitude
-          );
-          setProvince(detected.province);
-          setCity(detected.city ?? '');
-          showToast(
-            `Ubicación: ${detected.city ? `${detected.city}, ` : ''}${detected.province}`,
-            'success'
-          );
-          if (query.trim().length >= 2) {
-            runAISearch(query, detected.province, detected.city ?? '');
-          }
-        } catch {
-          showToast('No pudimos detectar tu provincia.', 'error');
-        } finally {
-          setLocating(false);
-        }
-      },
-      () => {
-        setLocating(false);
-        showToast('Permiso de ubicación denegado.', 'info');
-      },
-      { timeout: 8000 }
-    );
   };
+
+  const sortedAiFindings = useMemo(() => {
+    if (!aiResult) return [];
+    const min = minPrice ? Number(minPrice) : null;
+    const max = maxPrice ? Number(maxPrice) : null;
+
+    const list = aiResult.findings.filter((item) => {
+      if (min !== null && (typeof item.priceArs !== 'number' || item.priceArs < min)) {
+        return false;
+      }
+      if (max !== null && (typeof item.priceArs !== 'number' || item.priceArs > max)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'price_asc') {
+      return [...list].sort((a, b) => (a.priceArs ?? Infinity) - (b.priceArs ?? Infinity));
+    }
+    if (sortBy === 'price_desc') {
+      return [...list].sort((a, b) => (b.priceArs ?? -1) - (a.priceArs ?? -1));
+    }
+    return list;
+  }, [aiResult, minPrice, maxPrice, sortBy]);
 
   const clearFilters = () => {
     setSelectedCategory('');
@@ -305,8 +307,7 @@ export function SearchPage() {
             value={province}
             onChange={(e) => {
               const nextProv = e.target.value;
-              setProvince(nextProv);
-              setCity('');
+              setLocation(nextProv, '');
               if (query.trim().length >= 2) runAISearch(query, nextProv, '');
             }}
             aria-label="Provincia"
@@ -510,9 +511,9 @@ export function SearchPage() {
 
           <p className="text-xs text-[#202824]">{aiResult.summary}</p>
 
-          {aiResult.findings.length > 0 && (
+          {sortedAiFindings.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {aiResult.findings.map((item, idx) => (
+              {sortedAiFindings.map((item, idx) => (
                 <div
                   key={`${item.store}-${idx}`}
                   className="bg-white rounded-xl border border-[#E5EBE7] p-3 flex items-start justify-between gap-2"
@@ -537,7 +538,18 @@ export function SearchPage() {
                 </div>
               ))}
             </div>
-          )}
+          ) : aiResult.findings.length > 0 ? (
+            <p className="text-xs text-[#748078]">
+              Ningún resultado coincide con los filtros de precio aplicados.{' '}
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="font-semibold text-[#117A50] underline cursor-pointer"
+              >
+                Limpiar filtros
+              </button>
+            </p>
+          ) : null}
 
           {aiResult.sources.length > 0 && (
             <div className="flex flex-wrap gap-2 pt-1">

@@ -340,6 +340,8 @@ ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- PROFILES
 CREATE POLICY "Perfiles visibles públicamente" ON public.profiles FOR SELECT USING (TRUE);
+CREATE POLICY "Usuario crea su propio perfil" ON public.profiles FOR INSERT
+  WITH CHECK (auth.uid() = id);
 CREATE POLICY "Usuario edita su propio perfil" ON public.profiles FOR UPDATE
   USING (auth.uid() = id)
   WITH CHECK (auth.uid() = id AND role = (SELECT role FROM public.profiles WHERE id = auth.uid()));

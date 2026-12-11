@@ -15,11 +15,12 @@ import {
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
+import { useUserLocation } from '../context/LocationContext';
 import { useToast } from '../context/ToastContext';
 import { useCatalog } from '../hooks/useCatalog';
 import { saveShoppingListItems, createShoppingList } from '../services/dataService';
 import { aiService } from '../services/aiService';
-import { ARGENTINE_PROVINCES, reverseGeocodeArgentina } from '../utils/location';
+import { ARGENTINE_PROVINCES } from '../utils/location';
 import { compareShoppingCart } from '../utils/comparison';
 import { formatARS, formatRelativeDate } from '../utils/formatters';
 import { Card } from '../components/ui/Primitives';
@@ -45,9 +46,7 @@ export function HomePage() {
 
   const [query, setQuery] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [province, setProvince] = useState('Mendoza');
-  const [city, setCity] = useState('');
-  const [locating, setLocating] = useState(false);
+  const { province, city, locating, setLocation, detectLocation } = useUserLocation();
 
   const dailyDealsQuery = useQuery({
     queryKey: ['ai_daily_deals', province, city],
@@ -58,37 +57,16 @@ export function HomePage() {
   const dailyDeals = dailyDealsQuery.data?.data?.deals ?? [];
   const dailyDealsSummary = dailyDealsQuery.data?.data?.summary;
 
-  const handleDetectLocation = () => {
-    if (!navigator.geolocation) {
-      showToast('Tu navegador no soporta geolocalización.', 'error');
-      return;
+  const handleDetectLocation = async () => {
+    try {
+      const detected = await detectLocation();
+      showToast(
+        `Ubicación: ${detected.city ? `${detected.city}, ` : ''}${detected.province}`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No pudimos detectar tu ubicación.', 'info');
     }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const detected = await reverseGeocodeArgentina(
-            pos.coords.latitude,
-            pos.coords.longitude
-          );
-          setProvince(detected.province);
-          setCity(detected.city ?? '');
-          showToast(
-            `Ubicación: ${detected.city ? `${detected.city}, ` : ''}${detected.province}`,
-            'success'
-          );
-        } catch {
-          showToast('No pudimos detectar tu provincia.', 'error');
-        } finally {
-          setLocating(false);
-        }
-      },
-      () => {
-        setLocating(false);
-        showToast('Permiso de ubicación denegado.', 'info');
-      },
-      { timeout: 8000 }
-    );
   };
 
   const greetingName = user?.full_name?.split(' ')[0] ?? 'vecino/a';
@@ -297,10 +275,7 @@ export function HomePage() {
           <div className="flex items-center gap-2">
             <select
               value={province}
-              onChange={(e) => {
-                setProvince(e.target.value);
-                setCity('');
-              }}
+              onChange={(e) => setLocation(e.target.value, '')}
               aria-label="Seleccionar provincia"
               className="px-2.5 py-1.5 rounded-xl bg-white border border-[#D4DDD8] text-xs font-medium text-[#202824]"
             >

@@ -1,13 +1,32 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, ShieldCheck, Tag, Users, AlertCircle } from 'lucide-react';
+import {
+  CalendarClock,
+  ShieldCheck,
+  Tag,
+  Users,
+  AlertCircle,
+  Sparkles,
+  ExternalLink,
+} from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
+import { useUserLocation } from '../context/LocationContext';
+import { aiService } from '../services/aiService';
 import { formatARS, formatRelativeDate, formatShortDate } from '../utils/formatters';
 import { Card, EmptyState } from '../components/ui/Primitives';
 
 export function OffersPage() {
   const { offers, products, stores } = useCatalog();
+  const { province, city } = useUserLocation();
   const [filterSource, setFilterSource] = useState<'all' | 'verified' | 'community'>('all');
+
+  const dailyDealsQuery = useQuery({
+    queryKey: ['ai_daily_deals', province, city],
+    queryFn: () => aiService.fetchDailyDeals({ province, city: city || undefined }),
+    staleTime: 1000 * 60 * 10,
+  });
+  const dailyDeals = dailyDealsQuery.data?.data?.deals ?? [];
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
@@ -52,14 +71,71 @@ export function OffersPage() {
         ))}
       </div>
 
-      {visibleOffers.length === 0 ? (
+      {visibleOffers.length === 0 && (filterSource !== 'all' || dailyDeals.length === 0) ? (
         <EmptyState
           icon={<Tag className="w-6 h-6" />}
           title="Sin ofertas en esta categoría"
           description="Probá seleccionando 'Todas' o explorá los precios comparados en el buscador."
         />
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="space-y-5">
+          {filterSource === 'all' && dailyDeals.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#16A36A]" />
+                <h2 className="text-sm font-bold text-[#202824]">
+                  Descuentos reales de hoy en supermercados ({province})
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {dailyDeals.map((deal, idx) => (
+                  <a
+                    key={`${deal.store}-${idx}`}
+                    href={deal.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block"
+                  >
+                    <Card className="p-4 flex items-center gap-3 hover:border-[#16A36A]/50 transition-colors h-full">
+                      {deal.imageUrl && (
+                        <img
+                          src={deal.imageUrl}
+                          alt={deal.productTitle}
+                          className="w-14 h-14 rounded-xl object-contain bg-white border border-[#E5EBE7] shrink-0"
+                          loading="lazy"
+                        />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold text-[#117A50]">
+                            {deal.store}
+                          </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#16A36A] text-white">
+                            -{deal.discountPercentage}%
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-[#202824] line-clamp-2 mt-0.5">
+                          {deal.productTitle}
+                        </p>
+                        <div className="flex items-baseline gap-2 mt-1">
+                          <span className="text-base font-bold text-[#16A36A]">
+                            {formatARS(deal.currentPrice)}
+                          </span>
+                          <span className="text-xs text-[#748078] line-through">
+                            {formatARS(deal.previousPrice)}
+                          </span>
+                          <ExternalLink className="w-3.5 h-3.5 text-[#748078] ml-auto shrink-0" />
+                        </div>
+                      </div>
+                    </Card>
+                  </a>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {visibleOffers.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {visibleOffers.map((offer) => {
             const product = productMap.get(offer.product_id);
             const store = storeMap.get(offer.store_id);
@@ -141,6 +217,8 @@ export function OffersPage() {
               </Card>
             );
           })}
+            </div>
+          )}
         </div>
       )}
     </div>
