@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Clock, Heart, MapPin, Navigation, Phone, Store as StoreIcon } from 'lucide-react';
+import { Clock, Heart, MapPin, Navigation, Phone, PlusCircle, Store as StoreIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { toggleFavoriteStore } from '../services/dataService';
+import { createStore, toggleFavoriteStore } from '../services/dataService';
 import { formatARS, formatRelativeDate } from '../utils/formatters';
 import { Button, Card } from '../components/ui/Primitives';
 
@@ -30,6 +30,12 @@ export function StoresPage() {
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
+  const [showAddStore, setShowAddStore] = useState(false);
+  const [storeName, setStoreName] = useState('');
+  const [storeAddress, setStoreAddress] = useState('');
+  const [storeCity, setStoreCity] = useState('');
+  const [storeCategory, setStoreCategory] = useState('Supermercado');
+  const [savingStore, setSavingStore] = useState(false);
 
   const cities = useMemo(
     () => Array.from(new Set(stores.map((s) => s.city))).sort(),
@@ -109,11 +115,103 @@ export function StoresPage() {
           </p>
         </div>
 
-        <Button size="sm" variant="secondary" onClick={requestLocation} disabled={locating}>
-          <Navigation className="w-4 h-4" />
-          {locating ? 'Ubicando...' : coords ? 'Actualizar ubicación' : 'Ordenar por cercanía'}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setShowAddStore((v) => !v)}>
+            <PlusCircle className="w-4 h-4" />
+            Agregar comercio
+          </Button>
+          <Button size="sm" variant="secondary" onClick={requestLocation} disabled={locating}>
+            <Navigation className="w-4 h-4" />
+            {locating ? 'Ubicando...' : coords ? 'Actualizar ubicación' : 'Ordenar por cercanía'}
+          </Button>
+        </div>
       </div>
+
+      {showAddStore && (
+        <Card className="p-4 border-[#16A36A]/40">
+          {!user ? (
+            <p className="text-xs text-[#202824]">
+              Iniciá sesión en Perfil para registrar un nuevo comercio.
+            </p>
+          ) : (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingStore(true);
+                try {
+                  await createStore({
+                    name: storeName.trim(),
+                    address: storeAddress.trim(),
+                    city: storeCity.trim(),
+                    category: storeCategory,
+                  });
+                  await queryClient.invalidateQueries({ queryKey: ['stores'] });
+                  setStoreName('');
+                  setStoreAddress('');
+                  setStoreCity('');
+                  setShowAddStore(false);
+                  showToast('Comercio agregado correctamente', 'success');
+                } catch (err) {
+                  showToast(
+                    err instanceof Error ? err.message : 'No se pudo agregar el comercio',
+                    'error'
+                  );
+                } finally {
+                  setSavingStore(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <h2 className="text-sm font-bold text-[#202824]">Registrar comercio real</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={storeName}
+                  onChange={(e) => setStoreName(e.target.value)}
+                  placeholder="Nombre (ej: Carrefour Express)"
+                  className="px-3 py-2 rounded-xl border border-[#D4DDD8] text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={storeCity}
+                  onChange={(e) => setStoreCity(e.target.value)}
+                  placeholder="Localidad / Provincia (ej: Córdoba)"
+                  className="px-3 py-2 rounded-xl border border-[#D4DDD8] text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={storeAddress}
+                  onChange={(e) => setStoreAddress(e.target.value)}
+                  placeholder="Dirección (ej: Av. Colón 1250)"
+                  className="px-3 py-2 rounded-xl border border-[#D4DDD8] text-sm"
+                />
+                <select
+                  value={storeCategory}
+                  onChange={(e) => setStoreCategory(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[#D4DDD8] text-sm bg-white"
+                >
+                  <option value="Supermercado">Supermercado</option>
+                  <option value="Hipermercado">Hipermercado</option>
+                  <option value="Mayorista">Mayorista</option>
+                  <option value="Autoservicio">Autoservicio</option>
+                  <option value="Almacén">Almacén</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" size="sm" variant="ghost" onClick={() => setShowAddStore(false)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" size="sm" disabled={savingStore}>
+                  {savingStore ? 'Guardando...' : 'Guardar comercio'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </Card>
+      )}
 
       {/* Filtro por localidad */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, SlidersHorizontal, ScanBarcode, X } from 'lucide-react';
+import { Search, SlidersHorizontal, ScanBarcode, X, PlusCircle } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +10,7 @@ import { formatPresentation } from '../utils/formatters';
 import { ProductCard } from '../components/products/ProductCard';
 import { Button, Card, EmptyState } from '../components/ui/Primitives';
 import { BarcodeScannerModal } from '../components/scanner/BarcodeScannerModal';
+import { NewProductModal } from '../components/products/NewProductModal';
 import { ProvinceAIPriceSearch } from '../components/ai/ProvinceAIPriceSearch';
 
 type SortOption = 'relevance' | 'price_asc' | 'price_desc' | 'unit_price' | 'recent';
@@ -32,6 +33,7 @@ export function SearchPage() {
   const [sortBy, setSortBy] = useState<SortOption>('relevance');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [newProductOpen, setNewProductOpen] = useState(false);
 
   const activeList = shoppingLists[0];
   const activeListProductIds = useMemo(
@@ -159,10 +161,16 @@ export function SearchPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-xl font-bold text-[#202824]">Buscar productos</h1>
-        <Button size="sm" variant="secondary" onClick={() => setScannerOpen(true)}>
-          <ScanBarcode className="w-4 h-4" />
-          Escanear
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setNewProductOpen(true)}>
+            <PlusCircle className="w-4 h-4" />
+            Nuevo
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setScannerOpen(true)}>
+            <ScanBarcode className="w-4 h-4" />
+            Escanear
+          </Button>
+        </div>
       </div>
 
       {/* Barra de búsqueda */}
@@ -369,6 +377,7 @@ export function SearchPage() {
       <ProvinceAIPriceSearch initialQuery={query} />
 
       <BarcodeScannerModal open={scannerOpen} onClose={() => setScannerOpen(false)} />
+      <NewProductModal open={newProductOpen} onClose={() => setNewProductOpen(false)} />
     </div>
   );
 }

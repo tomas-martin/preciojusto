@@ -67,10 +67,11 @@ export async function fetchCategories(): Promise<Category[]> {
   try {
     const { data, error } = await supabase.from('categories').select('*').order('name');
     if (error) throw error;
-    saveToOfflineCache('categories', data);
-    return data as Category[];
+    const rows = (data ?? []) as Category[];
+    saveToOfflineCache('categories', rows);
+    return rows;
   } catch {
-    return loadFromOfflineCache<Category[]>('categories')?.data ?? DEMO_CATEGORIES;
+    return loadFromOfflineCache<Category[]>('categories')?.data ?? [];
   }
 }
 
@@ -79,12 +80,17 @@ export async function fetchStores(): Promise<Store[]> {
     return readLocal<Store[]>(LOCAL_KEYS.stores, DEMO_STORES);
   }
   try {
-    const { data, error } = await supabase.from('stores').select('*').order('name');
+    const { data, error } = await supabase
+      .from('stores')
+      .select('*')
+      .eq('is_demo', false)
+      .order('name');
     if (error) throw error;
-    saveToOfflineCache('stores', data);
-    return data as Store[];
+    const rows = (data ?? []) as Store[];
+    saveToOfflineCache('stores', rows);
+    return rows;
   } catch {
-    return loadFromOfflineCache<Store[]>('stores')?.data ?? DEMO_STORES;
+    return loadFromOfflineCache<Store[]>('stores')?.data ?? [];
   }
 }
 
@@ -93,12 +99,17 @@ export async function fetchProducts(): Promise<Product[]> {
     return readLocal<Product[]>(LOCAL_KEYS.products, DEMO_PRODUCTS);
   }
   try {
-    const { data, error } = await supabase.from('products').select('*').order('name');
+    const { data, error } = await supabase
+      .from('products')
+      .select('*')
+      .eq('is_demo', false)
+      .order('name');
     if (error) throw error;
-    saveToOfflineCache('products', data);
-    return data as Product[];
+    const rows = (data ?? []) as Product[];
+    saveToOfflineCache('products', rows);
+    return rows;
   } catch {
-    return loadFromOfflineCache<Product[]>('products')?.data ?? DEMO_PRODUCTS;
+    return loadFromOfflineCache<Product[]>('products')?.data ?? [];
   }
 }
 
@@ -111,6 +122,7 @@ export async function fetchPrices(): Promise<PriceEntry[]> {
       .from('prices')
       .select('*, profiles(full_name, reputation)')
       .neq('verification_status', 'rejected')
+      .neq('source', 'demo')
       .order('reported_at', { ascending: false })
       .limit(500);
     if (error) throw error;
@@ -137,7 +149,7 @@ export async function fetchPrices(): Promise<PriceEntry[]> {
     saveToOfflineCache('prices', mapped);
     return mapped;
   } catch {
-    return loadFromOfflineCache<PriceEntry[]>('prices')?.data ?? DEMO_PRICES;
+    return loadFromOfflineCache<PriceEntry[]>('prices')?.data ?? [];
   }
 }
 
@@ -149,6 +161,7 @@ export async function fetchOffers(): Promise<Offer[]> {
     const { data, error } = await supabase
       .from('offers')
       .select('*')
+      .neq('source', 'demo')
       .order('created_at', { ascending: false });
     if (error) throw error;
     const mapped = (data ?? []).map((o) => ({
@@ -160,7 +173,7 @@ export async function fetchOffers(): Promise<Offer[]> {
     saveToOfflineCache('offers', mapped);
     return mapped;
   } catch {
-    return loadFromOfflineCache<Offer[]>('offers')?.data ?? DEMO_OFFERS;
+    return loadFromOfflineCache<Offer[]>('offers')?.data ?? [];
   }
 }
 
@@ -424,9 +437,9 @@ export async function reportIncorrectPrice(
 // ============================================================================
 
 export async function fetchShoppingLists(userId: string): Promise<ShoppingList[]> {
-  if (!isSupabaseConfigured || !supabase) {
-    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, DEMO_DEFAULT_LISTS);
-    return lists;
+  if (!isSupabaseConfigured || !supabase || userId === 'demo-user') {
+    const fallback = isSupabaseConfigured ? [] : DEMO_DEFAULT_LISTS;
+    return readLocal<ShoppingList[]>(LOCAL_KEYS.lists, fallback);
   }
 
   const { data, error } = await supabase
@@ -446,9 +459,53 @@ export async function fetchShoppingLists(userId: string): Promise<ShoppingList[]
   }));
 }
 
-export async function createShoppingList(userId: string, name: string): Promise<ShoppingList> {
+export async function createStore(input: {
+  name: string;
+  address: string;
+  city: string;
+  category: string;
+  hours?: string;
+  phone?: string;
+}): Promise<Store> {
   if (!isSupabaseConfigured || !supabase) {
-    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, DEMO_DEFAULT_LISTS);
+    const existing = readLocal<Store[]>(LOCAL_KEYS.stores, DEMO_STORES);
+    const created: Store = {
+      id: `store-${uid()}`,
+      name: input.name,
+      address: input.address,
+      city: input.city,
+      category: input.category,
+      hours: input.hours || null,
+      phone: input.phone || null,
+      is_demo: false,
+      created_at: new Date().toISOString(),
+    };
+    writeLocal(LOCAL_KEYS.stores, [created, ...existing]);
+    return created;
+  }
+
+  const { data, error } = await supabase
+    .from('stores')
+    .insert({
+      name: input.name,
+      address: input.address,
+      city: input.city,
+      category: input.category,
+      hours: input.hours || null,
+      phone: input.phone || null,
+      is_demo: false,
+    })
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+  return data as Store;
+}
+
+export async function createShoppingList(userId: string, name: string): Promise<ShoppingList> {
+  if (!isSupabaseConfigured || !supabase || userId === 'demo-user') {
+    const fallback = isSupabaseConfigured ? [] : DEMO_DEFAULT_LISTS;
+    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, fallback);
     const created: ShoppingList = {
       id: `list-${uid()}`,
       user_id: userId,
@@ -474,8 +531,9 @@ export async function saveShoppingListItems(
   listId: string,
   items: ShoppingListItem[]
 ): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) {
-    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, DEMO_DEFAULT_LISTS);
+  if (!isSupabaseConfigured || !supabase || listId.startsWith('list-')) {
+    const fallback = isSupabaseConfigured ? [] : DEMO_DEFAULT_LISTS;
+    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, fallback);
     const updated = lists.map((l) =>
       l.id === listId ? { ...l, items, updated_at: new Date().toISOString() } : l
     );
@@ -504,8 +562,9 @@ export async function saveShoppingListItems(
 }
 
 export async function deleteShoppingList(listId: string): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) {
-    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, DEMO_DEFAULT_LISTS);
+  if (!isSupabaseConfigured || !supabase || listId.startsWith('list-')) {
+    const fallback = isSupabaseConfigured ? [] : DEMO_DEFAULT_LISTS;
+    const lists = readLocal<ShoppingList[]>(LOCAL_KEYS.lists, fallback);
     writeLocal(
       LOCAL_KEYS.lists,
       lists.filter((l) => l.id !== listId)

@@ -25,6 +25,7 @@ import { getReputationTier } from '../utils/reputation';
 import { priceSubmissionSchema, reportPriceSchema } from '../utils/validation';
 import { Button, Card } from '../components/ui/Primitives';
 import { VerificationBadge } from '../components/products/VerificationBadge';
+import { NewProductModal } from '../components/products/NewProductModal';
 
 export function CommunityPage() {
   const [searchParams] = useSearchParams();
@@ -45,6 +46,7 @@ export function CommunityPage() {
 
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
+  const [newProductOpen, setNewProductOpen] = useState(false);
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
@@ -183,36 +185,61 @@ export function CommunityPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-[#202824] mb-1">
-                    Producto *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-[#202824]">
+                      Producto *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewProductOpen(true)}
+                      className="text-[11px] font-semibold text-[#117A50] hover:underline cursor-pointer"
+                    >
+                      + Nuevo producto
+                    </button>
+                  </div>
                   <select
                     value={productId || products[0]?.id}
                     onChange={(e) => setProductId(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-[#D4DDD8] text-sm bg-white"
                   >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.brand} — {p.name}
-                      </option>
-                    ))}
+                    {products.length === 0 ? (
+                      <option value="">Agregá un producto primero</option>
+                    ) : (
+                      products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.brand} — {p.name}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-[#202824] mb-1">
-                    Comercio *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-[#202824]">
+                      Comercio *
+                    </label>
+                    <Link
+                      to="/comercios"
+                      className="text-[11px] font-semibold text-[#117A50] hover:underline"
+                    >
+                      + Nuevo comercio
+                    </Link>
+                  </div>
                   <select
                     value={storeId || stores[0]?.id}
                     onChange={(e) => setStoreId(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-[#D4DDD8] text-sm bg-white"
                   >
-                    {stores.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.city})
-                      </option>
-                    ))}
+                    {stores.length === 0 ? (
+                      <option value="">Agregá un comercio primero</option>
+                    ) : (
+                      stores.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.city})
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               </div>
@@ -427,6 +454,12 @@ export function CommunityPage() {
           );
         })}
       </div>
+
+      <NewProductModal
+        open={newProductOpen}
+        onClose={() => setNewProductOpen(false)}
+        onCreated={(id) => setProductId(id)}
+      />
     </div>
   );
 }

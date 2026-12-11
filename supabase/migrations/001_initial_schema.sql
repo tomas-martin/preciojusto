@@ -355,6 +355,8 @@ CREATE POLICY "Usuarios autenticados crean productos" ON public.products FOR INS
 CREATE POLICY "Admin gestiona productos" ON public.products FOR ALL USING (public.is_admin());
 
 CREATE POLICY "Lectura pública comercios" ON public.stores FOR SELECT USING (TRUE);
+CREATE POLICY "Usuarios autenticados crean comercios" ON public.stores FOR INSERT
+  WITH CHECK (auth.uid() IS NOT NULL AND is_demo = FALSE);
 CREATE POLICY "Admin gestiona comercios" ON public.stores FOR ALL USING (public.is_admin());
 
 CREATE POLICY "Lectura pública ofertas" ON public.offers FOR SELECT USING (TRUE);
