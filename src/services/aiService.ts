@@ -1,7 +1,7 @@
 /**
  * Arquitectura preparada para integrar capacidades de Inteligencia Artificial
  * mediante endpoints de backend (Vercel Functions o Supabase Edge Functions).
- * Las claves privadas (AI_PROVIDER_API_KEY) viven exclusivamente en el servidor.
+ * Las claves privadas (GEMINI_API_KEY / AI_PROVIDER_API_KEY) viven exclusivamente en el servidor.
  * Nunca se simulan respuestas de IA con datos estáticos.
  */
 
@@ -11,7 +11,23 @@ export type AICapability =
   | 'detect_equivalents'
   | 'recommend_alternatives'
   | 'organize_shopping_list'
-  | 'detect_price_anomaly';
+  | 'detect_price_anomaly'
+  | 'search_province_prices';
+
+export interface AIProvinceFinding {
+  store: string;
+  productTitle: string;
+  priceArs: number | null;
+  notes?: string;
+}
+
+export interface AIProvinceSearchResult {
+  province: string;
+  city: string | null;
+  summary: string;
+  findings: AIProvinceFinding[];
+  sources: Array<{ title: string; url: string }>;
+}
 
 export interface AIResponse<T> {
   status: 'ok' | 'unconfigured' | 'error';
@@ -30,33 +46,40 @@ async function callAIBackend<T>(
       body: JSON.stringify(payload),
     });
 
-    if (response.status === 404 || response.status === 501) {
+    const json = (await response.json().catch(() => null)) as
+      | (T & { status?: string; message?: string })
+      | null;
+
+    if (response.status === 404 || response.status === 501 || json?.status === 'unconfigured') {
       return {
         status: 'unconfigured',
         message:
-          'El servicio de IA aún no está configurado en el servidor. Configurá AI_PROVIDER_API_KEY en el backend.',
+          json?.message ??
+          'El servicio de IA aún no está configurado en el servidor. Configurá GEMINI_API_KEY en Vercel.',
       };
     }
 
     if (!response.ok) {
       return {
         status: 'error',
-        message: `Error del servidor de IA (${response.status}).`,
+        message: json?.message ?? `Error del servidor de IA (${response.status}).`,
       };
     }
 
-    const data = (await response.json()) as T;
-    return { status: 'ok', data };
+    return { status: 'ok', data: json as T };
   } catch {
     return {
       status: 'unconfigured',
       message:
-        'Integración de IA lista para conectar. Desplegá el endpoint /api/ai/* con tu clave privada en el backend.',
+        'No se pudo contactar al endpoint /api/ai/. Verificá el despliegue en Vercel y la variable GEMINI_API_KEY.',
     };
   }
 }
 
 export const aiService = {
+  searchProvincePrices: (input: { query: string; province: string; city?: string }) =>
+    callAIBackend<AIProvinceSearchResult>('search-province-prices', input),
+
   recognizeProductFromPhoto: (imageBase64: string) =>
     callAIBackend<{ name?: string; brand?: string; barcode?: string }>('recognize-product', {
       imageBase64,

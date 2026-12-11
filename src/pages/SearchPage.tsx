@@ -10,6 +10,7 @@ import { formatPresentation } from '../utils/formatters';
 import { ProductCard } from '../components/products/ProductCard';
 import { Button, Card, EmptyState } from '../components/ui/Primitives';
 import { BarcodeScannerModal } from '../components/scanner/BarcodeScannerModal';
+import { ProvinceAIPriceSearch } from '../components/ai/ProvinceAIPriceSearch';
 
 type SortOption = 'relevance' | 'price_asc' | 'price_desc' | 'unit_price' | 'recent';
 
@@ -364,6 +365,8 @@ export function SearchPage() {
           ))}
         </div>
       )}
+
+      <ProvinceAIPriceSearch initialQuery={query} />
 
       <BarcodeScannerModal open={scannerOpen} onClose={() => setScannerOpen(false)} />
     </div>
