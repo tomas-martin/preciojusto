@@ -158,11 +158,11 @@ async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locat
     'compound-beta',
     'compound-beta-mini',
     'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant',
     'meta-llama/llama-4-scout-17b-16e-instruct',
-    'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b',
+    'llama-3.1-8b-instant',
     'qwen/qwen3-32b',
+    'openai/gpt-oss-20b',
+    'openai/gpt-oss-120b',
   ].filter((m): m is string => Boolean(m));
 
   const pickedModel =
@@ -184,12 +184,38 @@ async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locat
             .join('\n\n')
         : 'No se obtuvieron resultados web directos.';
 
-    finalPrompt = `${prompt}
+    finalPrompt = `Sos un asistente de compras para Argentina.
+Analizá únicamente los siguientes resultados web reales obtenidos para "${rawQuery}" en "${locationLabel}" (no llames a ninguna herramienta externa).
 
-Resultados reales obtenidos de la web:
+Resultados web reales:
 ${contextBlock}
 
-Recordá: devolvé únicamente precios que aparezcan explícitamente en estos resultados reales. Si no hay precios explícitos, devolvé "findings": [] y explicalo en "summary".`;
+Respondé exclusivamente en JSON válido con esta estructura exacta (sin markdown ni texto extra):
+{
+  "summary": "Resumen breve de 1 o 2 oraciones sobre los precios encontrados.",
+  "findings": [
+    {
+      "store": "Nombre del comercio o cadena",
+      "productTitle": "Nombre exacto del producto encontrado",
+      "priceArs": 1250.50,
+      "notes": "Presentación, promo o aclaración si existe"
+    }
+  ],
+  "sources": []
+}
+
+Reglas estrictas:
+- Devolvé únicamente precios que aparezcan explícitamente en los resultados web reales de arriba.
+- Si no hay precios explícitos en los resultados, devolvé "findings": [] y explicalo honestamente en "summary". Nunca inventes precios.`;
+  }
+
+  const requestBody: Record<string, unknown> = {
+    model: pickedModel,
+    messages: [{ role: 'user', content: finalPrompt }],
+    temperature: 0.1,
+  };
+  if (!isCompound) {
+    requestBody.tool_choice = 'none';
   }
 
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -198,11 +224,7 @@ Recordá: devolvé únicamente precios que aparezcan explícitamente en estos re
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({
-      model: pickedModel,
-      messages: [{ role: 'user', content: finalPrompt }],
-      temperature: 0.1,
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   if (!res.ok) {
