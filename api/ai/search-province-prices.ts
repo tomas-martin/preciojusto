@@ -87,6 +87,80 @@ function parseJsonFromText(rawText: string): {
   }
 }
 
+interface SupermarketResult {
+  store: string;
+  productTitle: string;
+  brand: string;
+  priceArs: number;
+  listPriceArs?: number;
+  url: string;
+}
+
+const ARGENTINE_VTEX_STORES = [
+  { name: 'Carrefour Argentina', baseUrl: 'https://www.carrefour.com.ar' },
+  { name: 'Vea Supermercados', baseUrl: 'https://www.vea.com.ar' },
+  { name: 'Jumbo Argentina', baseUrl: 'https://www.jumbo.com.ar' },
+  { name: 'MásOnline (Changomas)', baseUrl: 'https://www.masonline.com.ar' },
+  { name: 'Dia Online', baseUrl: 'https://diaonline.supermercadosdia.com.ar' },
+];
+
+async function fetchArgentineSupermarketPrices(query: string): Promise<SupermarketResult[]> {
+  const requests = ARGENTINE_VTEX_STORES.map(async (store) => {
+    try {
+      const url = `${store.baseUrl}/api/catalog_system/pub/products/search?ft=${encodeURIComponent(
+        query
+      )}&_from=0&_to=3`;
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(4000),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; PrecioJustoBot/1.0)',
+          Accept: 'application/json',
+        },
+      });
+      if (!res.ok) return [];
+      const items = (await res.json()) as Array<{
+        productName?: string;
+        brand?: string;
+        link?: string;
+        items?: Array<{
+          sellers?: Array<{
+            commertialOffer?: {
+              Price?: number;
+              ListPrice?: number;
+              IsAvailable?: boolean;
+            };
+          }>;
+        }>;
+      }>;
+
+      const parsed: SupermarketResult[] = [];
+      for (const item of items) {
+        const offer = item.items?.[0]?.sellers?.[0]?.commertialOffer;
+        const price = offer?.Price;
+        if (typeof price === 'number' && price > 0 && offer?.IsAvailable !== false) {
+          parsed.push({
+            store: store.name,
+            productTitle: item.productName ?? query,
+            brand: item.brand ?? '',
+            priceArs: price,
+            listPriceArs:
+              offer?.ListPrice && offer.ListPrice > price ? offer.ListPrice : undefined,
+            url: item.link ?? store.baseUrl,
+          });
+        }
+      }
+      return parsed;
+    } catch {
+      return [];
+    }
+  });
+
+  const settled = await Promise.allSettled(requests);
+  return settled
+    .flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
+    .slice(0, 15);
+}
+
 async function fetchWebSnippets(searchQuery: string): Promise<Array<{ title: string; url: string; snippet: string }>> {
   try {
     const res = await fetch(
@@ -174,39 +248,58 @@ async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locat
 
   let finalPrompt = prompt;
   let webResults: Array<{ title: string; url: string; snippet: string }> = [];
+  let supermarketResults: SupermarketResult[] = [];
 
   if (!isCompound) {
-    webResults = await fetchWebSnippets(`precio "${rawQuery}" supermercado ${locationLabel}`);
-    const contextBlock =
+    supermarketResults = await fetchArgentineSupermarketPrices(rawQuery);
+    if (supermarketResults.length === 0) {
+      webResults = await fetchWebSnippets(`precio "${rawQuery}" supermercado ${locationLabel}`);
+    }
+
+    const marketBlock =
+      supermarketResults.length > 0
+        ? supermarketResults
+            .map(
+              (r, i) =>
+                `[S${i + 1}] Comercio: ${r.store} | Producto: ${r.productTitle} | Marca: ${r.brand} | Precio actual ARS: ${r.priceArs}${
+                  r.listPriceArs ? ` (Antes: ${r.listPriceArs})` : ''
+                } | Link: ${r.url}`
+            )
+            .join('\n')
+        : 'Sin resultados directos de supermercados online.';
+
+    const webBlock =
       webResults.length > 0
         ? webResults
-            .map((r, i) => `[${i + 1}] ${r.title} (${r.url})\n${r.snippet}`)
+            .map((r, i) => `[W${i + 1}] ${r.title} (${r.url})\n${r.snippet}`)
             .join('\n\n')
-        : 'No se obtuvieron resultados web directos.';
+        : '';
 
     finalPrompt = `Sos un asistente de compras para Argentina.
-Analizá únicamente los siguientes resultados web reales obtenidos para "${rawQuery}" en "${locationLabel}" (no llames a ninguna herramienta externa).
+Analizá únicamente los siguientes datos reales obtenidos ahora para "${rawQuery}" pensando en un comprador ubicado en "${locationLabel}" (no llames a ninguna herramienta externa).
 
-Resultados web reales:
-${contextBlock}
+Precios reales de supermercados argentinos:
+${marketBlock}
+${webBlock ? `\nResultados web adicionales:\n${webBlock}` : ''}
 
 Respondé exclusivamente en JSON válido con esta estructura exacta (sin markdown ni texto extra):
 {
-  "summary": "Resumen breve de 1 o 2 oraciones sobre los precios encontrados.",
+  "summary": "Resumen breve de 1 o 2 oraciones comparando los precios encontrados y aclarando si las cadenas operan en la provincia.",
   "findings": [
     {
       "store": "Nombre del comercio o cadena",
       "productTitle": "Nombre exacto del producto encontrado",
       "priceArs": 1250.50,
-      "notes": "Presentación, promo o aclaración si existe"
+      "notes": "Presentación, oferta o aclaración si existe"
     }
   ],
   "sources": []
 }
 
 Reglas estrictas:
-- Devolvé únicamente precios que aparezcan explícitamente en los resultados web reales de arriba.
-- Si no hay precios explícitos en los resultados, devolvé "findings": [] y explicalo honestamente en "summary". Nunca inventes precios.`;
+- Seleccioná hasta 6 resultados más relevantes para "${rawQuery}" (descartá productos que no correspondan, ej. galletitas si buscó leche).
+- Copiá exactamente el precio numérico (priceArs) de los datos reales de arriba. Nunca inventes precios.
+- Si no hay resultados relevantes, devolvé "findings": [] y explicalo en "summary".`;
   }
 
   const requestBody: Record<string, unknown> = {
@@ -257,6 +350,10 @@ Reglas estrictas:
     }
   }
 
+  const supermarketSources = supermarketResults.slice(0, 6).map((r) => ({
+    title: `${r.store}: ${r.productTitle}`,
+    url: r.url,
+  }));
   const fallbackSources = webResults.map((r) => ({ title: r.title, url: r.url }));
 
   return {
@@ -264,9 +361,11 @@ Reglas estrictas:
     sources:
       toolSources.length > 0
         ? toolSources
-        : fallbackSources.length > 0
-          ? fallbackSources
-          : parsed.sources,
+        : supermarketSources.length > 0
+          ? supermarketSources
+          : fallbackSources.length > 0
+            ? fallbackSources
+            : parsed.sources,
   };
 }
 
