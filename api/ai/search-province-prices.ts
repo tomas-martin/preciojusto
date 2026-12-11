@@ -85,31 +85,56 @@ Reglas estrictas:
 - Incluí únicamente precios que hayas encontrado en fuentes web reales.
 - Si no encontrás un precio exacto en esa provincia, devolvé "findings": [] y explicalo honestamente en "summary". Nunca inventes precios.`;
 
-  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const candidateModels = Array.from(
+    new Set([
+      process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+      'gemini-2.5-flash-lite',
+    ])
+  );
 
   try {
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          tools: [{ google_search: {} }],
-          generationConfig: {
-            temperature: 0.2,
-          },
-        }),
-      }
-    );
+    let geminiRes: Response | null = null;
+    let lastErrText = '';
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
+    for (const model of candidateModels) {
+      geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          model
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            tools: [{ google_search: {} }],
+            generationConfig: {
+              temperature: 0.2,
+            },
+          }),
+        }
+      );
+
+      if (geminiRes.ok) break;
+      lastErrText = await geminiRes.text();
+
+      // Si es 404 o 429 probamos el siguiente modelo candidato
+      if (geminiRes.status !== 404 && geminiRes.status !== 429) {
+        break;
+      }
+    }
+
+    if (!geminiRes || !geminiRes.ok) {
+      const status = geminiRes?.status ?? 502;
+      if (status === 429) {
+        return res.status(429).json({
+          status: 'error',
+          message:
+            'Tu clave de Gemini alcanzó el límite de cuota gratuita (429). En Google AI Studio, el uso de búsqueda web (Google Search Grounding) suele requerir habilitar facturación (Pay-as-you-go) o esperar a que se renueve la cuota.',
+        });
+      }
       return res.status(502).json({
         status: 'error',
-        message: `Error al consultar el proveedor de IA (${geminiRes.status}): ${errText.slice(0, 180)}`,
+        message: `Error al consultar el proveedor de IA (${status}): ${lastErrText.slice(0, 180)}`,
       });
     }
 
