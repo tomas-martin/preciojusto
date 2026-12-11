@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Search,
   Sparkles,
+  CreditCard,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
@@ -21,6 +22,7 @@ import {
   deleteShoppingList,
   saveShoppingListItems,
 } from '../services/dataService';
+import { ARGENTINE_BANK_PROMOS, applyBankPromo } from '../utils/bankPromos';
 import { compareShoppingCart } from '../utils/comparison';
 import { formatARS, formatPresentation } from '../utils/formatters';
 import { shoppingListNameSchema } from '../utils/validation';
@@ -38,6 +40,7 @@ export function ShoppingListsPage() {
   const [productSearch, setProductSearch] = useState('');
   const [compareMode, setCompareMode] = useState<'single' | 'multi'>('single');
   const [convenienceWeight, setConvenienceWeight] = useState(0.5);
+  const [selectedPromoId, setSelectedPromoId] = useState('none');
 
   const activeList =
     shoppingLists.find((l) => l.id === selectedListId) ?? shoppingLists[0] ?? null;
@@ -415,6 +418,25 @@ export function ShoppingListsPage() {
                       className="w-full accent-[#16A36A] cursor-pointer"
                     />
                   </div>
+
+                  {/* Simulador de promoción bancaria / billetera */}
+                  <div className="pt-2 border-t border-[#16A36A]/20">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#117A50] mb-1">
+                      <CreditCard className="w-3.5 h-3.5" />
+                      Simular promo bancaria / billetera virtual
+                    </label>
+                    <select
+                      value={selectedPromoId}
+                      onChange={(e) => setSelectedPromoId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#D4DDD8] text-xs font-medium text-[#202824]"
+                    >
+                      {ARGENTINE_BANK_PROMOS.map((promo) => (
+                        <option key={promo.id} value={promo.id}>
+                          {promo.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </Card>
 
                 {/* Selector Modalidad A vs Modalidad B */}
@@ -451,6 +473,7 @@ export function ShoppingListsPage() {
                         opt.isComplete && comparison.bestSingleStore?.isComplete
                           ? opt.totalEstimated - bestTotal
                           : 0;
+                      const promoApplied = applyBankPromo(opt.totalEstimated, selectedPromoId);
 
                       return (
                         <Card
@@ -477,8 +500,13 @@ export function ShoppingListsPage() {
                             </div>
                             <div className="text-right">
                               <p className="text-lg font-bold text-[#202824]">
-                                {formatARS(opt.totalEstimated)}
+                                {formatARS(promoApplied.finalTotal)}
                               </p>
+                              {promoApplied.discountAmount > 0 && (
+                                <p className="text-[11px] font-semibold text-[#16A36A]">
+                                  Con promo (-{formatARS(promoApplied.discountAmount)})
+                                </p>
+                              )}
                               {diff > 0 && (
                                 <p className="text-xs font-medium text-red-600">
                                   +{formatARS(diff)} vs mejor
@@ -502,24 +530,37 @@ export function ShoppingListsPage() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    <Card className="p-4 border-2 border-[#16A36A] bg-[#F4FBF7] flex items-center justify-between">
-                      <div>
-                        <span className="text-xs font-semibold text-[#117A50]">
-                          Total combinando {comparison.multiStoreAllocations.length} comercios
-                        </span>
-                        <p className="text-2xl font-bold text-[#202824]">
-                          {formatARS(comparison.multiStoreTotal)}
-                        </p>
-                      </div>
-                      {comparison.potentialSavingsVsBestSingle > 0 && (
-                        <div className="text-right">
-                          <span className="text-xs text-[#748078] block">Ahorro extra</span>
-                          <span className="text-sm font-bold text-[#16A36A]">
-                            -{formatARS(comparison.potentialSavingsVsBestSingle)}
-                          </span>
-                        </div>
-                      )}
-                    </Card>
+                    {(() => {
+                      const multiPromo = applyBankPromo(
+                        comparison.multiStoreTotal,
+                        selectedPromoId
+                      );
+                      return (
+                        <Card className="p-4 border-2 border-[#16A36A] bg-[#F4FBF7] flex items-center justify-between">
+                          <div>
+                            <span className="text-xs font-semibold text-[#117A50]">
+                              Total combinando {comparison.multiStoreAllocations.length} comercios
+                            </span>
+                            <p className="text-2xl font-bold text-[#202824]">
+                              {formatARS(multiPromo.finalTotal)}
+                            </p>
+                            {multiPromo.discountAmount > 0 && (
+                              <p className="text-xs font-semibold text-[#16A36A]">
+                                Reintegro estimado: -{formatARS(multiPromo.discountAmount)}
+                              </p>
+                            )}
+                          </div>
+                          {comparison.potentialSavingsVsBestSingle > 0 && (
+                            <div className="text-right">
+                              <span className="text-xs text-[#748078] block">Ahorro extra</span>
+                              <span className="text-sm font-bold text-[#16A36A]">
+                                -{formatARS(comparison.potentialSavingsVsBestSingle)}
+                              </span>
+                            </div>
+                          )}
+                        </Card>
+                      );
+                    })()}
 
                     {comparison.multiStoreAllocations.map((alloc) => (
                       <Card key={alloc.store.id} className="p-4 space-y-2">

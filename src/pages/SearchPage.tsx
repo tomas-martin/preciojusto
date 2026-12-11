@@ -18,8 +18,12 @@ import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
 import { useUserLocation } from '../context/LocationContext';
 import { useToast } from '../context/ToastContext';
-import { createShoppingList, saveShoppingListItems } from '../services/dataService';
-import { aiService, type AIProvinceSearchResult } from '../services/aiService';
+import {
+  createShoppingList,
+  saveLiveOfferToList,
+  saveShoppingListItems,
+} from '../services/dataService';
+import { aiService, type AIProvinceFinding, type AIProvinceSearchResult } from '../services/aiService';
 import { ARGENTINE_PROVINCES } from '../utils/location';
 import { formatARS, formatPresentation } from '../utils/formatters';
 import { ProductCard } from '../components/products/ProductCard';
@@ -31,7 +35,7 @@ type SortOption = 'relevance' | 'price_asc' | 'price_desc' | 'unit_price' | 'rec
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { categories, stores, shoppingLists, enrichedProducts } = useCatalog();
+  const { categories, stores, products, shoppingLists, enrichedProducts } = useCatalog();
   const { user } = useAuth();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -55,6 +59,38 @@ export function SearchPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AIProvinceSearchResult | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [savingTitle, setSavingTitle] = useState<string | null>(null);
+
+  const handleSaveLiveOffer = async (item: AIProvinceFinding) => {
+    if (!user) {
+      showToast('Iniciá sesión en Perfil para guardar productos y comparar en tu lista.', 'info');
+      return;
+    }
+    setSavingTitle(item.productTitle);
+    try {
+      await saveLiveOfferToList({
+        userId: user.id,
+        authorName: user.full_name,
+        productTitle: item.productTitle,
+        storeName: item.store,
+        province,
+        priceArs: item.priceArs,
+        categories,
+        existingProducts: products,
+        existingStores: stores,
+        activeList,
+      });
+      await queryClient.invalidateQueries({ queryKey: ['products'] });
+      await queryClient.invalidateQueries({ queryKey: ['stores'] });
+      await queryClient.invalidateQueries({ queryKey: ['prices'] });
+      await queryClient.invalidateQueries({ queryKey: ['shopping_lists'] });
+      showToast('Guardado en el catálogo y agregado a tu lista', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo guardar en tu lista', 'error');
+    } finally {
+      setSavingTitle(null);
+    }
+  };
 
   const activeList = shoppingLists[0];
   const activeListProductIds = useMemo(
@@ -530,11 +566,21 @@ export function SearchPage() {
                       <p className="text-[11px] text-[#748078] mt-0.5">{item.notes}</p>
                     )}
                   </div>
-                  {typeof item.priceArs === 'number' && item.priceArs > 0 && (
-                    <span className="text-sm font-bold text-[#202824] shrink-0">
-                      {formatARS(item.priceArs)}
-                    </span>
-                  )}
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    {typeof item.priceArs === 'number' && item.priceArs > 0 && (
+                      <span className="text-sm font-bold text-[#202824]">
+                        {formatARS(item.priceArs)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingTitle === item.productTitle}
+                      onClick={() => handleSaveLiveOffer(item)}
+                      className="text-[11px] font-semibold px-2 py-1 rounded-lg bg-[#E8F5EE] text-[#117A50] hover:bg-[#D5EDE0] cursor-pointer disabled:opacity-50"
+                    >
+                      {savingTitle === item.productTitle ? 'Guardando...' : '+ A mi lista'}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

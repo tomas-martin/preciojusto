@@ -9,11 +9,13 @@ import {
   ThumbsUp,
   Users,
   AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCatalog } from '../hooks/useCatalog';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { aiService } from '../services/aiService';
 import {
   confirmPriceValidity,
   reportIncorrectPrice,
@@ -47,6 +49,34 @@ export function CommunityPage() {
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
   const [newProductOpen, setNewProductOpen] = useState(false);
+  const [parsingTag, setParsingTag] = useState(false);
+
+  const handleParseTagWithAI = async () => {
+    if (!photoFile) return;
+    setParsingTag(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+        reader.readAsDataURL(photoFile);
+      });
+      const res = await aiService.parsePriceTag(base64);
+      if (res.status === 'ok' && res.data?.price) {
+        setPriceValue(String(res.data.price));
+        if (res.data.productLabel && !notes) {
+          setNotes(res.data.productLabel);
+        }
+        showToast(`Precio detectado: $${res.data.price}`, 'success');
+      } else {
+        showToast(res.message ?? 'No pudimos leer un precio claro en la foto.', 'info');
+      }
+    } catch {
+      showToast('Error al analizar la fotografía', 'error');
+    } finally {
+      setParsingTag(false);
+    }
+  };
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const storeMap = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
@@ -280,16 +310,30 @@ export function CommunityPage() {
                 <label className="block text-xs font-medium text-[#202824] mb-1">
                   Foto de góndola o etiqueta (opcional)
                 </label>
-                <label className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-[#D4DDD8] bg-[#F7F9F8] text-xs text-[#748078] cursor-pointer hover:border-[#16A36A]">
-                  <Camera className="w-4 h-4 text-[#16A36A]" />
-                  <span>{photoFile ? photoFile.name : 'Adjuntar fotografía'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex-1 flex items-center gap-2 px-3 py-2.5 rounded-xl border border-dashed border-[#D4DDD8] bg-[#F7F9F8] text-xs text-[#748078] cursor-pointer hover:border-[#16A36A]">
+                    <Camera className="w-4 h-4 text-[#16A36A]" />
+                    <span>{photoFile ? photoFile.name : 'Adjuntar fotografía'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+                  {photoFile && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={parsingTag}
+                      onClick={handleParseTagWithAI}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {parsingTag ? 'Leyendo...' : 'Leer precio con IA'}
+                    </Button>
+                  )}
+                </div>
               </div>
 
               <div>

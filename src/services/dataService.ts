@@ -716,3 +716,94 @@ export async function fetchAdminAuditLogs(): Promise<AdminAuditLog[]> {
   if (error) return [];
   return data as AdminAuditLog[];
 }
+
+/**
+ * Guarda un producto encontrado en supermercados online en el catálogo (si no existe),
+ * registra su precio actual y lo agrega a la lista de compras del usuario.
+ */
+export async function saveLiveOfferToList(input: {
+  userId: string;
+  authorName: string;
+  productTitle: string;
+  brand?: string;
+  storeName: string;
+  province: string;
+  priceArs: number | null;
+  categories: Category[];
+  existingProducts: Product[];
+  existingStores: Store[];
+  activeList: ShoppingList | undefined;
+}): Promise<void> {
+  const cleanTitle = input.productTitle.trim();
+  const cleanBrand = (input.brand || input.storeName.split(' ')[0] || 'Marca').trim();
+
+  // 1. Buscar o crear producto
+  let product = input.existingProducts.find(
+    (p) => p.name.toLowerCase() === cleanTitle.toLowerCase()
+  );
+
+  if (!product) {
+    const defaultCategoryId = input.categories[0]?.id;
+    if (!defaultCategoryId) {
+      throw new Error('No hay categorías cargadas en la base de datos.');
+    }
+    product = await createProduct({
+      name: cleanTitle.slice(0, 115),
+      brand: cleanBrand.slice(0, 75),
+      category_id: defaultCategoryId,
+      unit_type: 'unidad',
+      quantity: 1,
+    });
+  }
+
+  // 2. Buscar o crear comercio
+  let store = input.existingStores.find(
+    (s) => s.name.toLowerCase() === input.storeName.toLowerCase()
+  );
+  if (!store) {
+    store = await createStore({
+      name: input.storeName,
+      address: 'Sucursal online / cadena nacional',
+      city: input.province || 'Argentina',
+      category: 'Supermercado',
+    });
+  }
+
+  // 3. Registrar el precio si es válido
+  if (typeof input.priceArs === 'number' && input.priceArs > 0) {
+    try {
+      await submitPriceReport({
+        product_id: product.id,
+        store_id: store.id,
+        user_id: input.userId,
+        author_name: input.authorName,
+        price: input.priceArs,
+        reported_at: new Date().toISOString(),
+        notes: 'Agregado desde búsqueda en tiempo real',
+      });
+    } catch {
+      // Ignorar si ya se reportó ese mismo precio en las últimas 12 horas
+    }
+  }
+
+  // 4. Agregar a la lista de compras
+  const targetList =
+    input.activeList ?? (await createShoppingList(input.userId, 'Mi lista'));
+  const existingItem = targetList.items.find((i) => i.product_id === product!.id);
+  const nextItems = existingItem
+    ? targetList.items.map((i) =>
+        i.product_id === product!.id ? { ...i, quantity: i.quantity + 1 } : i
+      )
+    : [
+        ...targetList.items,
+        {
+          id: `li-${uid()}`,
+          shopping_list_id: targetList.id,
+          product_id: product.id,
+          quantity: 1,
+          purchased: false,
+        },
+      ];
+
+  await saveShoppingListItems(targetList.id, nextItems);
+}
