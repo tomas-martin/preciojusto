@@ -127,110 +127,124 @@ async function fetchWebSnippets(searchQuery: string): Promise<Array<{ title: str
   }
 }
 
-async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locationLabel: string) {
-  const compoundModels = Array.from(
-    new Set([process.env.GROQ_MODEL || 'compound-beta-mini', 'compound-beta'])
-  );
-
-  for (const model of compoundModels) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.2,
-      }),
+async function getAvailableGroqModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
     });
-
-    if (res.ok) {
-      const data = (await res.json()) as {
-        choices?: Array<{
-          message?: {
-            content?: string;
-            executed_tools?: Array<{
-              search_results?: {
-                results?: Array<{ title?: string; url?: string }>;
-              };
-            }>;
-          };
-        }>;
-      };
-
-      const msg = data.choices?.[0]?.message;
-      const parsed = parseJsonFromText(msg?.content ?? '');
-
-      const toolSources: SourceLink[] = [];
-      for (const tool of msg?.executed_tools ?? []) {
-        for (const item of tool.search_results?.results ?? []) {
-          if (item.url) {
-            toolSources.push({ title: item.title || 'Fuente web', url: item.url });
-          }
-        }
-      }
-
-      return {
-        ...parsed,
-        sources: toolSources.length > 0 ? toolSources : parsed.sources,
-      };
-    }
-
-    const errText = await res.text();
-    if (res.status !== 404) {
-      throw new Error(`Groq (${res.status}): ${errText.slice(0, 180)}`);
-    }
+    if (!res.ok) return [];
+    const data = (await res.json()) as { data?: Array<{ id?: string }> };
+    return (data.data ?? [])
+      .map((m) => m.id ?? '')
+      .filter(
+        (id) =>
+          Boolean(id) &&
+          !id.includes('whisper') &&
+          !id.includes('guard') &&
+          !id.includes('tts') &&
+          !id.includes('orpheus')
+      );
+  } catch {
+    return [];
   }
+}
 
-  // Fallback universal: búsqueda web real + llama-3.3-70b-versatile (siempre disponible en Groq)
-  const webResults = await fetchWebSnippets(
-    `precio "${rawQuery}" supermercado ${locationLabel}`
-  );
+async function queryGroq(apiKey: string, prompt: string, rawQuery: string, locationLabel: string) {
+  const availableModels = await getAvailableGroqModels(apiKey);
+  const preferredOrder = [
+    process.env.GROQ_MODEL,
+    'groq/compound',
+    'groq/compound-mini',
+    'compound-beta',
+    'compound-beta-mini',
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'openai/gpt-oss-120b',
+    'openai/gpt-oss-20b',
+    'qwen/qwen3-32b',
+  ].filter((m): m is string => Boolean(m));
 
-  const contextBlock =
-    webResults.length > 0
-      ? webResults
-          .map((r, i) => `[${i + 1}] ${r.title} (${r.url})\n${r.snippet}`)
-          .join('\n\n')
-      : 'No se obtuvieron resultados web directos.';
+  const pickedModel =
+    preferredOrder.find((m) => availableModels.includes(m)) ??
+    availableModels[0] ??
+    'llama-3.1-8b-instant';
 
-  const groundedPrompt = `${prompt}
+  const isCompound = pickedModel.includes('compound');
+
+  let finalPrompt = prompt;
+  let webResults: Array<{ title: string; url: string; snippet: string }> = [];
+
+  if (!isCompound) {
+    webResults = await fetchWebSnippets(`precio "${rawQuery}" supermercado ${locationLabel}`);
+    const contextBlock =
+      webResults.length > 0
+        ? webResults
+            .map((r, i) => `[${i + 1}] ${r.title} (${r.url})\n${r.snippet}`)
+            .join('\n\n')
+        : 'No se obtuvieron resultados web directos.';
+
+    finalPrompt = `${prompt}
 
 Resultados reales obtenidos de la web:
 ${contextBlock}
 
 Recordá: devolvé únicamente precios que aparezcan explícitamente en estos resultados reales. Si no hay precios explícitos, devolvé "findings": [] y explicalo en "summary".`;
+  }
 
-  const fallbackRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages: [{ role: 'user', content: groundedPrompt }],
+      model: pickedModel,
+      messages: [{ role: 'user', content: finalPrompt }],
       temperature: 0.1,
     }),
   });
 
-  if (!fallbackRes.ok) {
-    const errText = await fallbackRes.text();
-    throw new Error(`Groq (${fallbackRes.status}): ${errText.slice(0, 180)}`);
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Groq (${res.status} con ${pickedModel}): ${errText.slice(0, 180)}`);
   }
 
-  const fallbackData = (await fallbackRes.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+  const data = (await res.json()) as {
+    choices?: Array<{
+      message?: {
+        content?: string;
+        executed_tools?: Array<{
+          search_results?: {
+            results?: Array<{ title?: string; url?: string }>;
+          };
+        }>;
+      };
+    }>;
   };
 
-  const parsed = parseJsonFromText(fallbackData.choices?.[0]?.message?.content ?? '');
-  const sources = webResults.map((r) => ({ title: r.title, url: r.url }));
+  const msg = data.choices?.[0]?.message;
+  const parsed = parseJsonFromText(msg?.content ?? '');
+
+  const toolSources: SourceLink[] = [];
+  for (const tool of msg?.executed_tools ?? []) {
+    for (const item of tool.search_results?.results ?? []) {
+      if (item.url) {
+        toolSources.push({ title: item.title || 'Fuente web', url: item.url });
+      }
+    }
+  }
+
+  const fallbackSources = webResults.map((r) => ({ title: r.title, url: r.url }));
 
   return {
     ...parsed,
-    sources: sources.length > 0 ? sources : parsed.sources,
+    sources:
+      toolSources.length > 0
+        ? toolSources
+        : fallbackSources.length > 0
+          ? fallbackSources
+          : parsed.sources,
   };
 }
 
